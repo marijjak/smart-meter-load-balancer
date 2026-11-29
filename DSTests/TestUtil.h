@@ -17,3 +17,4 @@ extern int g_failed;   // neuspelih provera
 void testDynArray(void);
 void testHashMap(void);
 void testRingBuffer(void);
+void testFifoList(void);

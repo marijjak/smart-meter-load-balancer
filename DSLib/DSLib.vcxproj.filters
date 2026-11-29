@@ -21,6 +21,9 @@
     <ClCompile Include="DynArray.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="FifoList.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="HashMap.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
