@@ -1,6 +1,7 @@
 // Tabela radnika i niti TSL/TPR (Osoba 2).
 //
-// Svaki slot ima svoj red za slanje i dve niti koje se prave jednom, u workersStart:
+// Svaki slot ima svoj red za slanje i dve niti koje se prave jednom, u workersStart
+// (uz njih i jedna nit TSEOBA za seobu, u Migration.cpp):
 //   TSL - jedina nit koja salje tom WR-u (skida poruke iz reda za slanje)
 //   TPR - jedina nit koja prima od tog WR-a
 // Obe cekaju dok se WR ne prijavi (TPR na attachedEvent, TSL na prvu poruku u redu,
@@ -11,6 +12,7 @@
 
 #include "Workers.h"
 #include "MeterMap.h"
+#include "Migration.h"
 #include "RingBuffer.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -26,6 +28,7 @@ typedef struct {
     volatile LONG    state;          // SlotState
     WorkerConn*      conn;           // NULL kad je slot prazan; menja se pod cs
     volatile LONG    detaching;      // 1 dok traje obrada pada (slot jos ne prima novog WR-a)
+    bool             leaveDone;      // poslat LEAVE_OK: zatvaranje veze je uredna odjava, ne pad
     CRITICAL_SECTION cs;             // stiti conn, detaching i promene stanja
     RingBuffer       sendQueue;      // poruke za ovog WR-a (LbMsg*)
     HANDLE           attachedEvent;  // manual-reset: postavljen dok je WR prijavljen
@@ -64,14 +67,18 @@ static void drainSendQueue(WorkerSlot* w) {
 }
 
 // Odvoji WR od slota: slot postaje prazan, veza se zatvara, red za slanje se prazni.
-// Ako je WR pao (crashed), njegovi zahtevi dobiju ERROR, a brojila se brisu iz mape.
-// Ako je slot vec odvojen od ove veze (npr. posle LEAVE_OK), ne radi nista.
-static void workerDetach(WorkerSlot* w, WorkerConn* c, bool crashed) {
+// Ako WR nije uredno odjavljen (LEAVE_OK) i LB se ne gasi, to je pad: njegovi zahtevi
+// dobiju ERROR, brojila se brisu iz mape, a TSEOBA prestaje da ceka na njega.
+// Ako je slot vec odvojen od ove veze, ne radi nista.
+static void workerDetach(WorkerSlot* w, WorkerConn* c, bool stopping) {
     EnterCriticalSection(&w->cs);
     if (w->conn != c) {
         LeaveCriticalSection(&w->cs);
         return;
     }
+    bool left = w->leaveDone;
+    bool crashed = !stopping && !left;
+    w->leaveDone = false;
     w->conn = NULL;
     w->detaching = 1;
     InterlockedExchange(&w->state, SLOT_EMPTY);
@@ -82,10 +89,12 @@ static void workerDetach(WorkerSlot* w, WorkerConn* c, bool crashed) {
     shutdown(c->s, SD_BOTH);   // odblokira TSL ako bas salje
     connRelease(c);            // referenca slota
 
+    if (left) printf("[LB] WR %u se odjavio, slot je slobodan.\n", w->id);
     if (crashed) {
         printf("[LB] Veza sa WR %u je prekinuta bez odjave.\n", w->id);
         meterMapDropWorker(w->id);
         pendingFailWorker(w->id);
+        migrationWorkerFailed(w->id);
     }
 
     // Tek sad slot moze da primi novog WR-a sa istim id-jem (da pendingFailWorker
@@ -95,12 +104,12 @@ static void workerDetach(WorkerSlot* w, WorkerConn* c, bool crashed) {
     LeaveCriticalSection(&w->cs);
 }
 
-// Stavi u red WR-a poruku sa praznim zaglavljem i datim telom (telo se kopira).
-static bool enqueueSimple(uint32_t workerId, uint16_t type, const void* body, uint32_t length) {
+bool workerSendCopy(uint32_t workerId, uint16_t type, uint16_t flags,
+    uint32_t requestId, const void* body, uint32_t length) {
     char* b = (char*)malloc(length > 0 ? length : 1);
     if (b == NULL) return false;
     if (length > 0) memcpy(b, body, length);
-    MsgHeader h = { type, 0, 0, length };
+    MsgHeader h = { type, flags, requestId, length };
     LbMsg* m = lbMsgNew(&h, b);
     if (m == NULL) { freeBody(b); return false; }
     if (!workerEnqueue(workerId, m)) { lbMsgFree(m); return false; }
@@ -141,21 +150,18 @@ static void dispatchFromWorker(WorkerSlot* w, const MsgHeader* h, char* body) {
         pendingComplete(h->requestId, m);   // preuzima poruku
         return;
     }
-    case MSG_LEAVE_BEGIN: {
-        // TODO (seoba): predati niti TSEOBA. Dok seoba ne postoji, odjava se odbija
-        // da WR ne bi ugasio sebe zajedno sa podacima.
-        printf("[LB] WR %u trazi odjavu, ali seoba jos nije napravljena: odbijam.\n", w->id);
-        ErrorBody e = { ERR_LAST_WORKER };
-        enqueueSimple(w->id, MSG_ERROR, &e, sizeof(e));
+    case MSG_LEAVE_BEGIN:
+        // Odjavu radi TSEOBA; TPR odmah nastavlja da prima (ACK-ove pre podataka).
         freeBody(body);
+        migrationSubmitLeave(w->id);
+        return;
+    case MSG_TRANSFER:
+    case MSG_TRANSFER_END: {
+        LbMsg* m = lbMsgNew(h, body);
+        if (m == NULL) { freeBody(body); return; }
+        migrationSubmitMsg(w->id, m);   // preuzima poruku
         return;
     }
-    case MSG_TRANSFER:
-    case MSG_TRANSFER_END:
-        // TODO (seoba): predati niti TSEOBA.
-        printf("[LB] WR %u: %s stigao, a seoba jos nije napravljena.\n", w->id, msgTypeName(h->type));
-        freeBody(body);
-        return;
     default:
         printf("[LB] WR %u: neocekivana poruka %s.\n", w->id, msgTypeName(h->type));
         freeBody(body);
@@ -181,7 +187,7 @@ static DWORD WINAPI receiverThread(LPVOID p) {
         }
 
         bool stopping = WaitForSingleObject(g_stopEvent, 0) == WAIT_OBJECT_0;
-        workerDetach(w, c, !stopping);
+        workerDetach(w, c, stopping);
         connRelease(c);
     }
 }
@@ -203,6 +209,7 @@ bool workersStart(void) {
     s_slots = (WorkerSlot*)calloc(g_workerCount, sizeof(WorkerSlot));
     if (s_slots == NULL) return false;
     if (!meterMapInit()) { free(s_slots); s_slots = NULL; return false; }
+    if (!migrationInit()) { meterMapFree(); free(s_slots); s_slots = NULL; return false; }
 
     // Prvo svi slotovi, pa tek onda niti (niti citaju samo svoj slot).
     uint32_t ready = 0;
@@ -232,7 +239,13 @@ bool workersStart(void) {
             return false;
         }
     }
-    printf("[LB] Tabela radnika: %u slotova, %u TSL + %u TPR niti.\n",
+    if (!migrationStart()) {
+        printf("[LB] Pravljenje niti TSEOBA nije uspelo.\n");
+        SetEvent(g_stopEvent);
+        workersShutdown();
+        return false;
+    }
+    printf("[LB] Tabela radnika: %u slotova, %u TSL + %u TPR niti + TSEOBA.\n",
         g_workerCount, g_workerCount, g_workerCount);
     return true;
 }
@@ -249,6 +262,7 @@ void workersShutdown(void) {
         if (s_slots[i].tsl != NULL) { WaitForSingleObject(s_slots[i].tsl, INFINITE); CloseHandle(s_slots[i].tsl); }
         if (s_slots[i].tpr != NULL) { WaitForSingleObject(s_slots[i].tpr, INFINITE); CloseHandle(s_slots[i].tpr); }
     }
+    migrationWait();   // TSEOBA (izlazi na g_stopEvent)
 
     for (uint32_t i = 0; i < s_slotCount; i++) {
         WorkerSlot* w = &s_slots[i];
@@ -258,6 +272,7 @@ void workersShutdown(void) {
         DeleteCriticalSection(&w->cs);
         CloseHandle(w->attachedEvent);
     }
+    migrationFree();   // posle svih niti: TPR vise ne predaje poruke seobi
     meterMapFree();
     free(s_slots);
     s_slots = NULL;
@@ -291,9 +306,34 @@ bool workerAttach(uint32_t workerId, SOCKET s) {
     SetEvent(w->attachedEvent);
     LeaveCriticalSection(&w->cs);
 
-    // TODO (seoba): javiti TSEOBA da vrati brojila ciji je kucni WR ovaj.
     printf("[LB] WR %u prijavljen.\n", workerId);
+    migrationSubmitReturn(workerId);   // TSEOBA mu vraca brojila ciji je on kucni WR
     return true;
+}
+
+bool workerSetLeaving(uint32_t workerId) {
+    if (workerId >= s_slotCount) return false;
+    WorkerSlot* w = &s_slots[workerId];
+    EnterCriticalSection(&w->cs);
+    bool ok = w->conn != NULL && InterlockedCompareExchange(&w->state, SLOT_LEAVING, SLOT_ACTIVE) == SLOT_ACTIVE;
+    LeaveCriticalSection(&w->cs);
+    return ok;
+}
+
+void workerSetActive(uint32_t workerId) {
+    if (workerId >= s_slotCount) return;
+    WorkerSlot* w = &s_slots[workerId];
+    EnterCriticalSection(&w->cs);
+    if (w->conn != NULL) InterlockedCompareExchange(&w->state, SLOT_ACTIVE, SLOT_LEAVING);
+    LeaveCriticalSection(&w->cs);
+}
+
+void workerMarkLeft(uint32_t workerId) {
+    if (workerId >= s_slotCount) return;
+    WorkerSlot* w = &s_slots[workerId];
+    EnterCriticalSection(&w->cs);
+    if (w->conn != NULL) w->leaveDone = true;
+    LeaveCriticalSection(&w->cs);
 }
 
 bool workerEnqueue(uint32_t workerId, LbMsg* msg) {

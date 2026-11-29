@@ -14,3 +14,18 @@ typedef enum {
 
 // Trenutno stanje slota workerId (SLOT_EMPTY ako workerId >= N).
 SlotState workerState(uint32_t workerId);
+
+// Odjava pocinje: SLOT_ACTIVE -> SLOT_LEAVING (WR vise ne dobija nova brojila,
+// ali prima poruke). Vraca false ako WR nije aktivan.
+bool      workerSetLeaving(uint32_t workerId);
+
+// Odjava je odbijena: SLOT_LEAVING -> SLOT_ACTIVE.
+void      workerSetActive(uint32_t workerId);
+
+// Seoba je zavrsena i WR-u ide LEAVE_OK: kad on zatvori vezu, to nije pad.
+void      workerMarkLeft(uint32_t workerId);
+
+// Stavi u red WR-a poruku sa datim zaglavljem; telo se kopira.
+// Vraca false ako WR nije prijavljen ili nema memorije.
+bool      workerSendCopy(uint32_t workerId, uint16_t type, uint16_t flags,
+    uint32_t requestId, const void* body, uint32_t length);
