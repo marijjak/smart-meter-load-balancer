@@ -1,6 +1,9 @@
 // Worker (WR): cuva ocitavanja svojih brojila.
 //
-//   Worker.exe <id> [-v]
+//   Worker.exe <id> [-v] [-odjava <fajl>]
+//
+//   -v               ispis svakog upisa i upita
+//   -odjava <fajl>   kad se pojavi taj fajl, WR se odjavi (isto kao q); za automatske testove
 //
 // Niti:
 //   glavna - prijava na LB (port 5060), konzola (q = odjava, s = stanje), gasenje
@@ -28,6 +31,7 @@ typedef struct {
 
 static uint32_t         g_id;
 static bool             g_verbose = false;
+static const char*      g_leaveFile = NULL;  // -odjava: fajl koji pokrece odjavu
 static SOCKET           g_sock = INVALID_SOCKET;
 static HANDLE           g_stopEvent;        // postavljen = sve niti se gase
 static HANDLE           g_doneEvent;        // postavljen kad je gasenje zavrseno (za Ctrl+C / zatvaranje prozora)
@@ -165,15 +169,18 @@ static void handleReclaim(const WrMsg* m) {
     bool all = (m->hdr.flags & FLAG_ALL) != 0;
     const ReclaimHeader* rh = (const ReclaimHeader*)m->body;
     const uint32_t* ids = (const uint32_t*)(m->body + sizeof(ReclaimHeader));
-    size_t meters = all ? stMeterCount(&g_store) : rh->count;
+    size_t meters = 0;   // koliko brojila je stvarno predato (za ispis)
 
     if (all) {
+        meters = stMeterCount(&g_store);
         stForEach(&g_store, batchAddMeter, b);
     }
     else {
         for (uint32_t i = 0; i < rh->count && b->ok; i++) {
             const DynArray* items = stGet(&g_store, ids[i]);
-            if (items != NULL) batchAddMeter(ids[i], items, b);
+            if (items == NULL) continue;   // brojilo vec nije kod nas
+            meters++;
+            batchAddMeter(ids[i], items, b);
         }
     }
     batchFlush(b);
@@ -328,12 +335,22 @@ static bool registerWithLb(void) {
     return ok;
 }
 
+// Da li je skripta zatrazila odjavu (napravila fajl iz -odjava). Fajl se brise.
+static bool leaveFileRequested(void) {
+    if (g_leaveFile == NULL || GetFileAttributesA(g_leaveFile) == INVALID_FILE_ATTRIBUTES) return false;
+    DeleteFileA(g_leaveFile);
+    return true;
+}
+
 // Konzola dok ne stigne stopEvent: q = odjava, s = stanje.
 static void consoleLoop(void) {
     printf("Komande: q = odjava (LEAVE_BEGIN), s = stanje. Ctrl+C = gasenje bez odjave.\n");
+    if (g_leaveFile != NULL) printf("[WR %u] Odjava i kad se pojavi fajl %s.\n", g_id, g_leaveFile);
     while (WaitForSingleObject(g_stopEvent, 100) == WAIT_TIMEOUT) {
-        if (!_kbhit()) continue;
-        int c = _getch();
+        int c = 0;
+        if (leaveFileRequested()) c = 'q';
+        else if (_kbhit()) c = _getch();
+        else continue;
         if (c == 'q' || c == 'Q') {
             if (InterlockedCompareExchange(&g_leaving, 1, 0) != 0) {
                 printf("[WR %u] Odjava je vec u toku, cekam LEAVE_OK...\n", g_id);
@@ -353,7 +370,7 @@ static void consoleLoop(void) {
 
 int main(int argc, char* argv[]) {
     if (argc < 2) {
-        printf("Upotreba: Worker.exe <id> [-v]\n");
+        printf("Upotreba: Worker.exe <id> [-v] [-odjava <fajl>]\n");
         return 1;
     }
     char* end;
@@ -363,7 +380,12 @@ int main(int argc, char* argv[]) {
         return 1;
     }
     g_id = (uint32_t)id;
-    g_verbose = argc > 2 && strcmp(argv[2], "-v") == 0;
+    for (int i = 2; i < argc; i++) {
+        if (strcmp(argv[i], "-v") == 0) g_verbose = true;
+        else if (strcmp(argv[i], "-odjava") == 0 && i + 1 < argc) g_leaveFile = argv[++i];
+        else { printf("Nepoznat argument \"%s\".\n", argv[i]); return 1; }
+    }
+    if (g_leaveFile != NULL) DeleteFileA(g_leaveFile);   // stari fajl od prethodnog testa
 
     // Sve sto se pravi, gasi se obrnutim redom na kraju main-a.
     g_stopEvent = CreateEvent(NULL, TRUE, FALSE, NULL);

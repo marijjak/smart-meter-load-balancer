@@ -139,6 +139,7 @@ static bool otherActiveWorker(uint32_t k) {
 // Odbij odjavu: WR dobija ERROR i radi dalje.
 static void rejectLeave(uint32_t k, const char* why) {
     printf("[LB] Odjava WR %u odbijena: %s.\n", k, why);
+    fflush(stdout);
     ErrorBody e = { ERR_LAST_WORKER };
     workerSendCopy(k, MSG_ERROR, 0, 0, &e, sizeof(e));
 }
@@ -175,6 +176,7 @@ static void doLeave(const MigItem* job) {
     size_t meters = daCount(&c.ids);
     printf("[LB] Odjava WR %u: %zu brojila obelezeno (%u delova, %u prolaza), saljem RECLAIM.\n",
         k, meters, c.steps, c.passes);
+    fflush(stdout);
 
     // RECLAIM ide u red posle svih zahteva za ta brojila, pa ih WR obradi pre slanja podataka.
     uint32_t reclaimId = s_nextReclaimId++;
@@ -222,7 +224,7 @@ static void doLeave(const MigItem* job) {
 
     // Brojila prelaze kod novih vlasnika, parkirani zahtevi idu za podacima.
     meterMapMarkFinish(&c);
-    meterMapMarkFree(&c);
+    meterMapMarkFree(&c);   // c.maxStepMs, c.steps i c.finishMs ostaju za ispis
 
     if (!kAlive) {
         printf("[LB] Odjava WR %u prekinuta: WR je pao usred seobe (%u ocitavanja prosledjeno).\n", k, sent);
@@ -235,9 +237,12 @@ static void doLeave(const MigItem* job) {
 
     workerMarkLeft(k);
     workerSendCopy(k, MSG_LEAVE_OK, 0, 0, NULL, 0);
-    printf("[LB] Odjava WR %u gotova: %zu brojila, %u ocitavanja (provera %s), %.1f ms od LEAVE_BEGIN do LEAVE_OK, "
-        "najduze drzanje mape %.3f ms.\n",
-        k, meters, received, reported == received ? "OK" : "NIJE OK", msSince(&job->at), meterMapMaxHoldMs());
+    double ms = msSince(&job->at);
+    printf("[LB] Odjava WR %u gotova: %zu brojila, %u ocitavanja (provera %s), %.1f ms od LEAVE_BEGIN do LEAVE_OK.\n",
+        k, meters, received, reported == received ? "OK" : "NIJE OK", ms);
+    printf("[LB]   TSEOBA drzanje mape: najduzi deo %.3f ms (%u delova), zavrsetak %.3f ms\n",
+        c.maxStepMs, c.steps, c.finishMs);
+    fflush(stdout);
 }
 
 // ---------------------------------------------------------------------------
@@ -283,6 +288,7 @@ static void doReturn(const MigItem* job) {
     }
     free(list);
     printf("[LB] Povratak WR %u: %zu brojila se vraca od %u WR-a.\n", k, meters, nWaiting);
+    fflush(stdout);
 
     // Paketi od svih vlasnika idu WR-u k, dok ne stignu svi TRANSFER_END.
     uint32_t total = 0;
@@ -325,9 +331,11 @@ static void doReturn(const MigItem* job) {
     workerSendCopy(k, MSG_TRANSFER_END, 0, reclaimId, &te, sizeof(te));
     meterMapMarkFinish(&c);
     meterMapMarkFree(&c);
-    printf("[LB] Povratak WR %u gotov: %zu brojila, %u ocitavanja (provera %s), %.1f ms od prijave, "
-        "najduze drzanje mape %.3f ms.\n",
-        k, meters, total, ok ? "OK" : "NIJE OK", msSince(&job->at), meterMapMaxHoldMs());
+    printf("[LB] Povratak WR %u gotov: %zu brojila, %u ocitavanja (provera %s), %.1f ms od prijave.\n",
+        k, meters, total, ok ? "OK" : "NIJE OK", msSince(&job->at));
+    printf("[LB]   TSEOBA drzanje mape: najduzi deo %.3f ms (%u delova), zavrsetak %.3f ms\n",
+        c.maxStepMs, c.steps, c.finishMs);
+    fflush(stdout);
 }
 
 // ---------------------------------------------------------------------------

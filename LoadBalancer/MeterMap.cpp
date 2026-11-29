@@ -39,12 +39,14 @@ static void mapLock(void) {
 }
 
 // Izracuna koliko je mapa bila zakljucana, zapamti najduze, pa otkljuca.
-static void mapUnlock(void) {
+// Vraca koliko je ovo drzanje trajalo, u milisekundama.
+static double mapUnlock(void) {
     LARGE_INTEGER now;
     QueryPerformanceCounter(&now);
     LONGLONG held = now.QuadPart - s_lockedAt.QuadPart;
     if (held > s_maxHoldTicks) s_maxHoldTicks = held;
     LeaveCriticalSection(&s_cs);
+    return (double)held * 1000.0 / (double)s_freq.QuadPart;
 }
 
 static bool inMigration(const MeterEntry* e) {
@@ -277,7 +279,8 @@ bool meterMapMarkStep(MarkCtx* c) {
     c->nextBucket = end;
     c->steps++;
     bool done = c->failed || c->nextBucket >= hmBucketCount(&s_map);
-    mapUnlock();
+    double held = mapUnlock();
+    if (held > c->maxStepMs) c->maxStepMs = held;
     return done;
 }
 
@@ -306,7 +309,7 @@ void meterMapMarkFinish(MarkCtx* c) {
         e->state = e->owner == e->home ? METER_HOME : METER_BORROWED;
     }
     drainParking();
-    mapUnlock();
+    c->finishMs = mapUnlock();
 }
 
 void meterMapMoveTargets(const Reading* r, uint32_t n, uint32_t from, int32_t* out) {

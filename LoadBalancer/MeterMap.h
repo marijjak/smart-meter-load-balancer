@@ -29,6 +29,8 @@ typedef struct {
     bool     failed;       // nema kome da se preda (LEAVE) ili nema memorije
     uint32_t passes;       // koliko puta je prolaz poceo (vise od 1 = mapa se povecala)
     uint32_t steps;        // koliko delova (zakljucavanja) je bilo
+    double   maxStepMs;    // najduze drzanje mape u jednom delu obelezavanja
+    double   finishMs;     // drzanje mape pri zavrsetku (prelazak brojila + praznjenje parkinga)
     DynArray ids;          // obelezena brojila (uint32_t)
     DynArray owners;       // RETURN: trenutni vlasnik svakog obelezenog brojila (uint32_t)
 } MarkCtx;
