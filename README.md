@@ -146,8 +146,8 @@ Sve strukture su napisane samostalno, bez STL-a, u statičkoj biblioteci `DSLib`
 | --- | --- | --- |
 | **Hash mapa** (ulančavanje, ključ `uint32`) | LB: brojilo → vlasnik; LB: `lbId` → zahtev na čekanju; WR: brojilo → očitavanja; UR: `requestId` → zahtev | heš `key × 2654435761`, duplira se preko 75% popunjenosti, obilazak u delovima po 256 kanti |
 | **Dinamički niz** | WR: očitavanja jednog brojila; LB: lista sesija u TCIT | elementi su jedan za drugim, pa se ceo niz šalje kao `QUERY_RESP` |
-| **Proširivi kružni bafer** (kritična sekcija + semafor) | LB: red Q, red za slanje svakog WR-a, red odgovora; WR: ulazni red | producer/consumer, `rbPop` se prekida na `stopEvent` |
-| **Ulančana FIFO lista** | LB: parking zahteva za brojila koja se sele | u izradi |
+| **Proširivi kružni bafer** (kritična sekcija + semafor) | LB: red Q, red za slanje svakog WR-a, red odgovora, red poslova TSEOBA; WR: ulazni red | producer/consumer, `rbPop` se prekida na `stopEvent` |
+| **Ulančana FIFO lista** | LB: parking zahteva za brojila koja se sele | jedan čvor po zahtevu, bez gornje granice; izlaze redom kojim su ušli, pa zahtevi za isto brojilo ne menjaju redosled |
 
 ## Organizacija koda
 
@@ -159,13 +159,16 @@ SmartMeterLB.slnx
 │   ├── LoadBalancer.cpp   glavna nit, pokretanje i gašenje
 │   ├── Dogovor.h          jedina mesta gde se dva dela LB-a pozivaju (potpisi + pravila)
 │   ├── Users.*  Pending.* prednji deo: TPRIH, TCIT, TRAS, TODG, sesije, zahtevi na čekanju
-│   └── Workers.* MeterMap.* deo prema Worker-ima: tabela radnika, TSL/TPR, mapa brojila
+│   ├── Workers.* MeterMap.* deo prema Worker-ima: tabela radnika, TSL/TPR, mapa brojila i parking
+│   └── Migration.*        TSEOBA: seoba brojila pri odjavi i povratku Worker-a
 ├── Worker/          Worker.exe i njegovo skladište (Storage)
 ├── User/            User.exe: meni, test1, stress, otisak; Client = veza i nit TPO
 ├── DSTests/         testovi struktura podataka
 ├── NetTests/        test NetLib-a: dva procesa razmene sve vrste poruka
 ├── pokreni.bat      pokreće ceo sistem
-└── stress1.bat      stress test 1 za N = 1, 2, 5, 10
+├── stress1.bat      stress test 1 za N = 1, 2, 5, 10
+├── funkcionalni.bat funkcionalni testovi 2, 3 i 4 (odjava, povratak, poslednji Worker)
+└── stress2.bat      stress test 2: vreme seobe i povratka pri 10.000 brojila
 ```
 
 Dva dela LB-a se dodiruju samo kroz [`LoadBalancer/Dogovor.h`](LoadBalancer/Dogovor.h): `workerAttach`, `meterRoute`, `workerEnqueue` (deo prema Worker-ima) i `pendingComplete`, `pendingSetWorker`, `pendingFailWorker` (prednji deo). Tamo je i pravilo zaključavanja: mapa brojila se uvek zaključava pre mape zahteva na čekanju, nikad obrnuto.
@@ -210,6 +213,14 @@ x64\Debug\User.exe
 | `User.exe stress <prvo> <broj> [poBrojilu]` | upisi za brojila `prvo … prvo+broj−1`; meri upise u sekundi i kašnjenje (prosek, najgorih 1%) |
 | `User.exe otisak <prvo> <broj> [fajl]` | za svako brojilo broj očitavanja i zbir u Wh + kontrolni zbir; dva otiska se porede pre i posle seobe |
 
+### Worker
+
+| Komanda | Šta radi |
+| --- | --- |
+| `Worker.exe <id>` | prijavi se LB-u kao Worker `id` (0 … N−1) |
+| `Worker.exe <id> -v` | uz to ispisuje svaki upis i upit |
+| `Worker.exe <id> -odjava <fajl>` | kad se pojavi `<fajl>`, odjavi se kao na taster `q` (koriste ga `funkcionalni.bat` i `stress2.bat`) |
+
 ### Konzola
 
 | Proces | Taster | Šta radi |
@@ -224,10 +235,12 @@ x64\Debug\User.exe
 
 | Test | Kako se pokreće | Šta proverava |
 | --- | --- | --- |
-| Strukture podataka | `DSTests.exe` | dinamički niz, hash mapa, kružni bafer (rast, brisanje, proširenje, 4 proizvođača i 4 potrošača) |
+| Strukture podataka | `DSTests.exe` | dinamički niz, hash mapa, kružni bafer (rast, brisanje, proširenje, 4 proizvođača i 4 potrošača), FIFO lista (redosled, pražnjenje i ponovno punjenje) |
 | NetLib | `NetTests.exe` | dva procesa razmene svih 12 vrsta poruka (15 slučajeva, uključujući odgovor od 1,2 MB), tamo i nazad; redosled bajtova; odbijanje pogrešne dužine |
 | Funkcionalni test 1 | `pokreni.bat` (ili `User.exe test1`) | upisi i upiti za nekoliko brojila |
 | Stress test 1 | `stress1.bat` (Release) | propusnost upisa za N = 1, 2, 5, 10 uz brojače Performance Monitor-a; rezultati idu u `rezultati\` |
+| Funkcionalni testovi 2–4 | `funkcionalni.bat` | FT2: upit posle odjave WR 3 vraća iste podatke; FT3: upis za brojilo 13 dok je WR 3 odsutan, pa povratak – vide se staro i novo očitavanje; FT4: odjava poslednjeg Worker-a se odbija, podaci ostaju. Porede se otisci; rezultat je u `rezultati\ft_rezultat.txt` |
+| Stress test 2 | `stress2.bat` (Release) | vreme odjave i povratka WR 3 pri 10.000 brojila (100.000 očitavanja), bez i uz opterećenje; otisak posle seobe mora biti isti kao pre; rezultati idu u `rezultati\` |
 
 Stress test 1, Release x64, jedan računar sa 8 logičkih jezgara, 4 korisnika istovremeno, 10.000 upisa:
 
@@ -240,6 +253,17 @@ Stress test 1, Release x64, jedan računar sa 8 logičkih jezgara, 4 korisnika i
 
 Propusnost ne raste sa N, jer je usko grlo sam LB (oko 2,3 jezgra), dok svi Worker-i zajedno troše oko jednog jezgra. Objašnjenje i brojači su u dokumentaciji projekta.
 
+Stress test 2, Release x64, jedan računar sa 12 logičkih jezgara, N = 10, 10.000 brojila × 10 očitavanja. U fazi A nema drugog saobraćaja; u fazi B dva korisnika za vreme seobe šalju po 100.000 upisa za druga brojila (deo tih brojila je takođe kod WR 3, pa se i ona sele):
+
+| Faza | Šta se meri | Seli se | Trajanje | Najduže držanje mape u TSEOBA (deo / završetak) | Otisak |
+| --- | --- | --- | --- | --- | --- |
+| A | odjava WR 3 (`LEAVE_BEGIN` → `LEAVE_OK`) | 1.000 brojila, 10.000 očitavanja | 2,7 ms | 0,042 / 0,033 ms | isti |
+| A | povratak WR 3 | 1.000 brojila, 10.000 očitavanja | 1,3 ms | 0,026 / 0,103 ms | isti |
+| B | odjava WR 3 | 5.000 brojila, 21.555 očitavanja | 8,0 ms | 0,078 / 0,441 ms | isti |
+| B | povratak WR 3 | 9.000 brojila, 42.614 očitavanja | 11,6 ms | 0,115 / 1,017 ms | isti |
+
+Seoba ne zaustavlja LB: TSEOBA drži mapu brojila najviše oko 0,1 ms po delu (256 kanti), a završetak (prelazak brojila kod novog vlasnika i pražnjenje parkinga) oko 1 ms. Korisnici koji za to vreme šalju upise nemaju nijednu grešku, imaju oko 35.000 upisa u sekundi po korisniku i prosečno kašnjenje oko 7 ms (najgorih 1% oko 10 ms). Otisak svih 10.000 brojila (broj očitavanja i zbir u Wh) je isti pre seobe, posle odjave i posle povratka, pa se nijedno očitavanje ne gubi.
+
 ## Status
 
 - [x] Protokol, NetLib i test NetLib-a
@@ -249,8 +273,9 @@ Propusnost ne raste sa N, jer je usko grlo sam LB (oko 2,3 jezgra), dok svi Work
 - [x] LB: tabela radnika, TSL/TPR, mapa brojila, pad Worker-a bez odjave
 - [x] Worker: upis, upit, predaja podataka, uredno gašenje
 - [x] Funkcionalni test 1, stress test 1
-- [ ] FIFO lista, parking i seoba brojila (odjava i povratak Worker-a)
-- [ ] Funkcionalni testovi 2–5, stress test 2
+- [x] FIFO lista, parking i seoba brojila (odjava i povratak Worker-a)
+- [x] Funkcionalni testovi 2–4, stress test 2
+- [ ] Funkcionalni test 5 (gašenje svih procesa usred rada)
 - [ ] UMDH izveštaj i provera handle-ova
 - [ ] Dokumentacija i predaja
 
