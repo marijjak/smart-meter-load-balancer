@@ -1,77 +1,77 @@
 # Smart Meter Load Balancer
 
-Servis za prikupljanje očitavanja pametnih brojila, raspoređen na **N Worker procesa** po pravilu `broj brojila % N`.
-Kad se Worker odjavi, njegova brojila se sele na preostale; kad se vrati, vraćaju mu se, a upit za brojilo uvek vraća tačna i potpuna očitavanja.
+A service that collects smart meter readings and spreads them across **N Worker processes** using the rule `meter id % N`.
+When a Worker leaves, its meters move to the remaining Workers; when it comes back, they move home again, and a query for a meter always returns its complete, correct history.
 
 ![C++](https://img.shields.io/badge/C%2B%2B-20-blue)
-![Windows](https://img.shields.io/badge/platforma-Windows-0078D6)
-![WinSock2](https://img.shields.io/badge/mre%C5%BEa-WinSock2-informational)
-![bez STL-a](https://img.shields.io/badge/STL-ne%20koristi%20se-success)
+![Windows](https://img.shields.io/badge/platform-Windows-0078D6)
+![WinSock2](https://img.shields.io/badge/network-WinSock2-informational)
+![No STL](https://img.shields.io/badge/STL-not%20used-success)
 
-> Industrijski komunikacioni protokoli (IKP), FTN Novi Sad, projektni zadatak 2 (2026/27): *Load Balancing – raspodela po broju brojila*.
+> Industrial Communication Protocols (IKP), Faculty of Technical Sciences, Novi Sad — project 2 (2026/27): *Load Balancing by meter number*.
 
-## Sadržaj
+## Contents
 
-- [Kako radi](#kako-radi)
-- [Arhitektura](#arhitektura)
-- [Protokol](#protokol)
-- [Strukture podataka](#strukture-podataka)
-- [Organizacija koda](#organizacija-koda)
-- [Prevođenje](#prevođenje)
-- [Pokretanje](#pokretanje)
-- [Testovi](#testovi)
+- [How it works](#how-it-works)
+- [Architecture](#architecture)
+- [Protocol](#protocol)
+- [Data structures](#data-structures)
+- [Code layout](#code-layout)
+- [Building](#building)
+- [Running](#running)
+- [Tests](#tests)
 - [Status](#status)
-- [Tim](#tim)
+- [Team](#team)
 
-## Kako radi
+## How it works
 
-Sistem ima tri vrste procesa:
+The system has three kinds of processes:
 
-| Proces | Uloga | Pokretanje |
+| Process | Role | Start with |
 | --- | --- | --- |
-| **User (UR)** | šalje upise (brojilo, vreme, kWh) i upite za istoriju jednog brojila, ispisuje odgovore | `User.exe` |
-| **Load Balancer (LB)** | prima zahteve na portu **5059**, Worker-e na portu **5060**, vodi mapu `brojilo → Worker` i prosleđuje zahteve | `LoadBalancer.exe <N>` |
-| **Worker (WR)** | čuva sva očitavanja svojih brojila i odgovara na upise i upite | `Worker.exe <id>` (0 … N−1) |
+| **User (UR)** | sends writes (meter, time, kWh) and history queries for one meter, prints the replies | `User.exe` |
+| **Load Balancer (LB)** | accepts users on port **5059** and Workers on port **5060**, keeps the `meter → Worker` map and forwards requests | `LoadBalancer.exe <N>` |
+| **Worker (WR)** | stores all readings of its meters and answers writes and queries | `Worker.exe <id>` (0 … N−1) |
 
-Tok jednog upisa:
+Life of a single write:
 
-1. User pošalje `WRITE` sa svojim `requestId`.
-2. LB mu dodeli jedinstveni `lbId`, zapamti ko je pitao i stavi zahtev u centralni red **Q**.
-3. LB nađe vlasnika brojila (kućni WR = `brojilo % N`, ili trenutni vlasnik ako je brojilo preseljeno) i stavi zahtev u red tog Worker-a.
-4. Worker upiše očitavanje i vrati `ACK`; LB po `lbId` nađe korisnika, vrati njegov originalni `requestId` i pošalje mu potvrdu.
+1. The User sends `WRITE` with its own `requestId`.
+2. The LB gives it a unique `lbId`, remembers who asked, and puts the request into the central queue **Q**.
+3. The LB finds the meter's owner (home Worker = `meter % N`, or the current owner if the meter has been moved) and puts the request into that Worker's send queue.
+4. The Worker stores the reading and replies with `ACK`; the LB looks up the user by `lbId`, restores the original `requestId` and sends the confirmation back.
 
-Nijedna nit u LB-u ne čeka Worker-a: zahtevi i odgovori putuju kroz redove, pa više Worker-a može da radi istovremeno.
+No LB thread ever waits for a Worker: requests and replies travel through queues, so many Workers can work at the same time.
 
-## Arhitektura
+## Architecture
 
 ```mermaid
 flowchart LR
     subgraph UR["User x n"]
-        UM["glavna nit: meni i slanje"]
-        TPO["TPO: prijem odgovora"]
+        UM["main thread: menu and sending"]
+        TPO["TPO: receives replies"]
     end
 
     subgraph LB["Load Balancer"]
-        TPRIH["TPRIH: prihvat veza 5059 i 5060"]
-        TCIT["TCIT: čitanje zahteva"]
-        Q[("red Q")]
+        TPRIH["TPRIH: accepts on 5059 and 5060"]
+        TCIT["TCIT: reads requests"]
+        Q[("queue Q")]
         TRAS["TRAS: meterRoute"]
-        PEND[("zahtevi na čekanju: lbId -> korisnik")]
-        TSL["TSL x N: slanje"]
-        TPR["TPR x N: prijem"]
-        RO[("red odgovora")]
-        TODG["TODG: slanje odgovora"]
-        TSEOBA["TSEOBA: seoba brojila"]
+        PEND[("pending requests: lbId -> user")]
+        TSL["TSL x N: sending"]
+        TPR["TPR x N: receiving"]
+        RO[("reply queue")]
+        TODG["TODG: sends replies"]
+        TSEOBA["TSEOBA: meter migration"]
     end
 
     subgraph WR["Worker x N"]
-        TPRIJ["TPRIJ: prijem"]
-        IN[("ulazni red")]
-        TOBR["TOBR: obrada"]
+        TPRIJ["TPRIJ: receiving"]
+        IN[("input queue")]
+        TOBR["TOBR: processing"]
     end
 
     UM -->|"WRITE / QUERY"| TCIT
-    TPRIH -.->|"nova sesija"| TCIT
+    TPRIH -.->|"new session"| TCIT
     TCIT --> PEND
     TCIT --> Q
     Q --> TRAS
@@ -87,114 +87,118 @@ flowchart LR
     TPR -.->|"LEAVE_BEGIN / TRANSFER"| TSEOBA
 ```
 
-### Niti
+### Threads
 
-| Proces | Nit | Koliko | Zadatak |
+Thread names come from the Serbian names used in the code.
+
+| Process | Thread | Count | Job |
 | --- | --- | --- | --- |
-| LB | glavna | 1 | konzola (`s` = stanje, `q` = gašenje), pokreće i gasi sve niti |
-| LB | TPRIH | 1 | `select` nad oba listen soketa; korisnik postaje nova sesija, Worker posle `REGISTER` ide u `workerAttach` |
-| LB | TCIT | 1 | `select` nad svim korisnicima (`FD_SETSIZE` = 1024), novi `lbId`, upis u mapu na čekanju, red Q |
-| LB | TRAS | 1 | skida zahteve sa Q i šalje ih preko `meterRoute` |
-| LB | TSL | N | jedina nit koja šalje jednom Worker-u |
-| LB | TPR | N | jedina nit koja prima od jednog Worker-a |
-| LB | TSEOBA | 1 | seoba brojila pri odjavi i povratku Worker-a |
-| LB | TODG | 1 | jedina nit koja šalje korisnicima |
-| WR | glavna, TPRIJ, TOBR | 3 | konzola i odjava; prijem; obrada |
-| UR | glavna, TPO | 2 | meni i slanje (prozor od 256 zahteva); prijem i ispis |
+| LB | main | 1 | console (`s` = status, `q` = shut down), starts and stops all other threads |
+| LB | TPRIH (accept) | 1 | `select` over both listening sockets; a user becomes a new session, a Worker goes to `workerAttach` after `REGISTER` |
+| LB | TCIT (read) | 1 | `select` over all users (`FD_SETSIZE` = 1024), new `lbId`, entry in the pending map, push to Q |
+| LB | TRAS (route) | 1 | takes requests from Q and sends them on through `meterRoute` |
+| LB | TSL (send) | N | the only thread that sends to one Worker |
+| LB | TPR (receive) | N | the only thread that receives from one Worker |
+| LB | TSEOBA (migrate) | 1 | moves meters when a Worker leaves or comes back |
+| LB | TODG (reply) | 1 | the only thread that sends to users |
+| WR | main, TPRIJ, TOBR | 3 | console and leaving; receiving; processing |
+| UR | main, TPO | 2 | menu and sending (window of 256 requests); receiving and printing |
 
-Broj niti u LB-u ne zavisi od broja korisnika, nego samo od N.
+The number of LB threads depends only on N, not on the number of users.
 
-## Protokol
+## Protocol
 
-Svaka poruka ima zaglavlje od 12 bajtova, a iza njega telo dužine `length`. Svi brojevi idu u mrežnom redosledu bajtova; `float` i `int64` se okreću pomoćnim funkcijama iz NetLib-a (`floatToNet`, `i64ToNet`).
+Every message has a 12-byte header followed by a body of `length` bytes. All numbers travel in network byte order; `float` and `int64` are converted with NetLib helpers (`floatToNet`, `i64ToNet`).
 
 ```c
 typedef struct {
-    uint16_t type;       // vrsta poruke
-    uint16_t flags;      // FLAG_ALL uz RECLAIM
-    uint32_t requestId;  // uparuje zahtev i odgovor
-    uint32_t length;     // dužina tela u bajtovima
-} MsgHeader;             // 12 bajtova
+    uint16_t type;       // message type
+    uint16_t flags;      // FLAG_ALL with RECLAIM
+    uint32_t requestId;  // pairs a request with its reply
+    uint32_t length;     // body length in bytes
+} MsgHeader;             // 12 bytes
 
 typedef struct {
-    uint32_t meterId;    // broj brojila
-    int64_t  timestamp;  // Unix sekunde
-    float    kwh;        // potrošnja
-} Reading;               // 16 bajtova
+    uint32_t meterId;    // meter number
+    int64_t  timestamp;  // Unix seconds
+    float    kwh;        // consumption
+} Reading;               // 16 bytes
 ```
 
-| Poruka | Smer | Telo |
+| Message | Direction | Body |
 | --- | --- | --- |
-| `WRITE` | UR → LB → WR | jedan `Reading` |
-| `QUERY` | UR → LB → WR | broj brojila |
+| `WRITE` | UR → LB → WR | one `Reading` |
+| `QUERY` | UR → LB → WR | meter number |
 | `ACK` | WR → LB → UR | status (0 = OK) |
-| `QUERY_RESP` | WR → LB → UR | broj brojila, broj očitavanja, niz (vreme, kWh) |
-| `ERROR` | LB → UR, LB → WR | kod greške |
-| `REGISTER` / `REGISTER_OK` | WR ↔ LB | id Worker-a / prazno |
-| `LEAVE_BEGIN` / `LEAVE_OK` | WR ↔ LB | prazno (najava odjave / dozvola za gašenje) |
-| `RECLAIM` | LB → WR | lista brojila za predaju, ili `FLAG_ALL` = sva |
-| `TRANSFER` | WR → LB → WR | najviše 512 očitavanja po paketu |
-| `TRANSFER_END` | WR → LB, LB → WR | ukupan broj poslatih očitavanja (za proveru) |
+| `QUERY_RESP` | WR → LB → UR | meter number, reading count, array of (time, kWh) |
+| `ERROR` | LB → UR, LB → WR | error code |
+| `REGISTER` / `REGISTER_OK` | WR ↔ LB | Worker id / empty |
+| `LEAVE_BEGIN` / `LEAVE_OK` | WR ↔ LB | empty (leave request / permission to shut down) |
+| `RECLAIM` | LB → WR | list of meters to hand over, or `FLAG_ALL` = all of them |
+| `TRANSFER` | WR → LB → WR | up to 512 readings per packet |
+| `TRANSFER_END` | WR → LB, LB → WR | total number of readings sent (for checking) |
 
-Detalji su u [`NetLib/Common.h`](NetLib/Common.h).
+Full definitions are in [`NetLib/Common.h`](NetLib/Common.h).
 
-## Strukture podataka
+## Data structures
 
-Sve strukture su napisane samostalno, bez STL-a, u statičkoj biblioteci `DSLib`, i svaka ima testove u `DSTests`.
+All data structures are written from scratch, without the STL, in the `DSLib` static library, and each has its own tests in `DSTests`.
 
-| Struktura | Gde se koristi | Napomena |
+| Structure | Used for | Notes |
 | --- | --- | --- |
-| **Hash mapa** (ulančavanje, ključ `uint32`) | LB: brojilo → vlasnik; LB: `lbId` → zahtev na čekanju; WR: brojilo → očitavanja; UR: `requestId` → zahtev | heš `key × 2654435761`, duplira se preko 75% popunjenosti, obilazak u delovima po 256 kanti |
-| **Dinamički niz** | WR: očitavanja jednog brojila; LB: lista sesija u TCIT | elementi su jedan za drugim, pa se ceo niz šalje kao `QUERY_RESP` |
-| **Proširivi kružni bafer** (kritična sekcija + semafor) | LB: red Q, red za slanje svakog WR-a, red odgovora, red poslova TSEOBA; WR: ulazni red | producer/consumer, `rbPop` se prekida na `stopEvent` |
-| **Ulančana FIFO lista** | LB: parking zahteva za brojila koja se sele | jedan čvor po zahtevu, bez gornje granice; izlaze redom kojim su ušli, pa zahtevi za isto brojilo ne menjaju redosled |
+| **Hash map** (chaining, `uint32` key) | LB: meter → owner; LB: `lbId` → pending request; WR: meter → readings; UR: `requestId` → request | hash `key × 2654435761`, doubles above 75% load, can be walked in chunks of 256 buckets |
+| **Dynamic array** | WR: readings of one meter; LB: session list in TCIT | elements are contiguous, so the whole array is sent as the `QUERY_RESP` body |
+| **Growable ring buffer** (critical section + semaphore) | LB: queue Q, each Worker's send queue, reply queue, TSEOBA job queue; WR: input queue | producer/consumer, `rbPop` wakes up on `stopEvent` |
+| **Linked FIFO list** | LB: parking for requests to meters that are being moved | one node per request, no upper limit; requests leave in arrival order, so writes to the same meter never get reordered |
 
-## Organizacija koda
+## Code layout
 
 ```
 SmartMeterLB.slnx
-├── NetLib/          statička biblioteka: WinSock, recvAll/sendAll, slanje i prijem cele poruke, Common.h (protokol)
-├── DSLib/           statička biblioteka: DynArray, HashMap, RingBuffer, FifoList
+├── NetLib/          static lib: WinSock setup, recvAll/sendAll, whole-message send/receive, Common.h (protocol)
+├── DSLib/           static lib: DynArray, HashMap, RingBuffer, FifoList
 ├── LoadBalancer/
-│   ├── LoadBalancer.cpp   glavna nit, pokretanje i gašenje
-│   ├── Dogovor.h          jedina mesta gde se dva dela LB-a pozivaju (potpisi + pravila)
-│   ├── Users.*  Pending.* prednji deo: TPRIH, TCIT, TRAS, TODG, sesije, zahtevi na čekanju
-│   ├── Workers.* MeterMap.* deo prema Worker-ima: tabela radnika, TSL/TPR, mapa brojila i parking
-│   └── Migration.*        TSEOBA: seoba brojila pri odjavi i povratku Worker-a
-├── Worker/          Worker.exe i njegovo skladište (Storage)
-├── User/            User.exe: meni, test1, stress, otisak; Client = veza i nit TPO
-├── DSTests/         testovi struktura podataka
-├── NetTests/        test NetLib-a: dva procesa razmene sve vrste poruka
-├── pokreni.bat      pokreće ceo sistem
-├── stress1.bat      stress test 1 za N = 1, 2, 5, 10
-├── funkcionalni.bat funkcionalni testovi 2, 3 i 4 (odjava, povratak, poslednji Worker)
-└── stress2.bat      stress test 2: vreme seobe i povratka pri 10.000 brojila
+│   ├── LoadBalancer.cpp     main thread, startup and shutdown
+│   ├── Dogovor.h            the only calls between the two halves of the LB (signatures + rules)
+│   ├── Users.*  Pending.*   user side: TPRIH, TCIT, TRAS, TODG, sessions, pending requests
+│   ├── Workers.* MeterMap.* Worker side: worker table, TSL/TPR, meter map and parking
+│   └── Migration.*          TSEOBA: moves meters when a Worker leaves or returns
+├── Worker/          Worker.exe and its storage (Storage)
+├── User/            User.exe: menu, test1, stress, fingerprint; Client = connection and TPO thread
+├── DSTests/         data structure tests
+├── NetTests/        NetLib test: two processes exchange every message type
+├── pokreni.bat      starts the whole system
+├── funkcionalni.bat functional tests 2, 3 and 4 (leave, return, last Worker)
+├── ft5.bat          functional test 5 (shutting everything down mid-load)
+├── stress1.bat      stress test 1 for N = 1, 2, 5, 10
+├── stress2.bat      stress test 2: migration and return time with 10,000 meters
+└── umdh.bat         UMDH snapshots and handle counts (needs admin)
 ```
 
-Dva dela LB-a se dodiruju samo kroz [`LoadBalancer/Dogovor.h`](LoadBalancer/Dogovor.h): `workerAttach`, `meterRoute`, `workerEnqueue` (deo prema Worker-ima) i `pendingComplete`, `pendingSetWorker`, `pendingFailWorker` (prednji deo). Tamo je i pravilo zaključavanja: mapa brojila se uvek zaključava pre mape zahteva na čekanju, nikad obrnuto.
+The two halves of the LB meet only through [`LoadBalancer/Dogovor.h`](LoadBalancer/Dogovor.h) ("agreement"): `workerAttach`, `meterRoute`, `workerEnqueue` (Worker side) and `pendingComplete`, `pendingSetWorker`, `pendingFailWorker` (user side). It also states the lock order: the meter map is always locked before the pending map, never the other way round.
 
-## Prevođenje
+## Building
 
-1. Otvori `SmartMeterLB.slnx` u Visual Studio-u 2026 (projekti koriste alatni skup `v145`).
-2. Izaberi platformu **x64** i konfiguraciju **Debug** (za rad) ili **Release** (za merenja).
-3. **Build → Build Solution.** Izvršni fajlovi su u `x64\Debug` ili `x64\Release`.
+1. Open `SmartMeterLB.slnx` in Visual Studio 2026 (the projects use the `v145` toolset).
+2. Pick platform **x64** and configuration **Debug** (for development) or **Release** (for measurements).
+3. **Build → Build Solution.** Executables end up in `x64\Debug` or `x64\Release`.
 
-## Pokretanje
+## Running
 
-### Najbrže
+### Quickest
 
-Dupli klik na `pokreni.bat` pokrene LB sa N = 10, deset Worker-a i jednog User-a koji odradi funkcionalni test 1. Iz komandne linije:
+Double-click `pokreni.bat`: it starts the LB with N = 10, ten Workers and one User that runs functional test 1. From the command line:
 
 ```bat
-pokreni.bat                    :: N = 10, funkcionalni test 1
+pokreni.bat                    :: N = 10, functional test 1
 pokreni.bat 5                  :: N = 5
-pokreni.bat 10 meni            :: User otvara meni
-pokreni.bat 10 stress 0 10000  :: 10.000 upisa
+pokreni.bat 10 meni            :: User opens the menu
+pokreni.bat 10 stress 0 10000  :: 10,000 writes
 ```
 
-### Ručno
+### By hand
 
-Svaki proces u svom prozoru, ovim redom:
+Each process in its own window, in this order:
 
 ```bat
 x64\Debug\LoadBalancer.exe 10
@@ -204,85 +208,105 @@ x64\Debug\Worker.exe 1
 x64\Debug\User.exe
 ```
 
-### User
+### User modes
 
-| Komanda | Šta radi |
+| Command | What it does |
 | --- | --- |
-| `User.exe` | meni: `1` upis, `2` upit, `0` izlaz |
-| `User.exe test1` | funkcionalni test 1: 10 upisa za brojila 3, 13 i 27, pa upit za svako i provera |
-| `User.exe stress <prvo> <broj> [poBrojilu]` | upisi za brojila `prvo … prvo+broj−1`; meri upise u sekundi i kašnjenje (prosek, najgorih 1%) |
-| `User.exe otisak <prvo> <broj> [fajl]` | za svako brojilo broj očitavanja i zbir u Wh + kontrolni zbir; dva otiska se porede pre i posle seobe |
+| `User.exe` | menu: `1` write, `2` query, `0` exit |
+| `User.exe test1` | functional test 1: 10 writes for meters 3, 13 and 27, then a query for each and a check |
+| `User.exe stress <first> <count> [perMeter]` | writes for meters `first … first+count−1`; measures writes per second and latency (average, worst 1%) |
+| `User.exe otisak <first> <count> [file]` | "fingerprint": reading count and total Wh per meter plus a checksum; two fingerprints are compared before and after a migration |
 
-### Worker
+### Options for automated tests
 
-| Komanda | Šta radi |
+| Command | What it does |
 | --- | --- |
-| `Worker.exe <id>` | prijavi se LB-u kao Worker `id` (0 … N−1) |
-| `Worker.exe <id> -v` | uz to ispisuje svaki upis i upit |
-| `Worker.exe <id> -odjava <fajl>` | kad se pojavi `<fajl>`, odjavi se kao na taster `q` (koriste ga `funkcionalni.bat` i `stress2.bat`) |
+| `Worker.exe <id> -v` | also prints every write and query |
+| `Worker.exe <id> -odjava <file>` | leaves (same as `q`) as soon as `<file>` appears |
+| `LoadBalancer.exe <N> -stop <file>` | shuts down cleanly (same as `q`) as soon as `<file>` appears |
+| `User.exe <mode> ... -pauza <name>` | waits for file `<name>1` before its work and `<name>2` after it, so UMDH can take snapshots |
 
-### Konzola
+### Console keys
 
-| Proces | Taster | Šta radi |
+| Process | Key | What it does |
 | --- | --- | --- |
-| LoadBalancer | `s` | stanje: korisnici, zahtevi, odgovori, bajtovi |
-| LoadBalancer | `q` ili Ctrl+C | uredno gašenje; Worker-i se gase za njim |
-| Worker | `q` | odjava (`LEAVE_BEGIN`): podaci se predaju drugim Worker-ima |
-| Worker | `s` | broj brojila i očitavanja |
-| Worker | Ctrl+C | gašenje bez odjave (podaci se gube, LB to vidi kao pad) |
+| LoadBalancer | `s` | status: users, requests, replies, bytes |
+| LoadBalancer | `q` or Ctrl+C | clean shutdown; the Workers shut down after it |
+| Worker | `q` | leave (`LEAVE_BEGIN`): its data is handed over to other Workers |
+| Worker | `s` | number of meters and readings |
+| Worker | Ctrl+C | shut down without leaving (data is lost; the LB treats it as a crash) |
 
-## Testovi
+## Tests
 
-| Test | Kako se pokreće | Šta proverava |
-| --- | --- | --- |
-| Strukture podataka | `DSTests.exe` | dinamički niz, hash mapa, kružni bafer (rast, brisanje, proširenje, 4 proizvođača i 4 potrošača), FIFO lista (redosled, pražnjenje i ponovno punjenje) |
-| NetLib | `NetTests.exe` | dva procesa razmene svih 12 vrsta poruka (15 slučajeva, uključujući odgovor od 1,2 MB), tamo i nazad; redosled bajtova; odbijanje pogrešne dužine |
-| Funkcionalni test 1 | `pokreni.bat` (ili `User.exe test1`) | upisi i upiti za nekoliko brojila |
-| Stress test 1 | `stress1.bat` (Release) | propusnost upisa za N = 1, 2, 5, 10 uz brojače Performance Monitor-a; rezultati idu u `rezultati\` |
-| Funkcionalni testovi 2–4 | `funkcionalni.bat` | FT2: upit posle odjave WR 3 vraća iste podatke; FT3: upis za brojilo 13 dok je WR 3 odsutan, pa povratak – vide se staro i novo očitavanje; FT4: odjava poslednjeg Worker-a se odbija, podaci ostaju. Porede se otisci; rezultat je u `rezultati\ft_rezultat.txt` |
-| Stress test 2 | `stress2.bat` (Release) | vreme odjave i povratka WR 3 pri 10.000 brojila (100.000 očitavanja), bez i uz opterećenje; otisak posle seobe mora biti isti kao pre; rezultati idu u `rezultati\` |
+All results below come from the same machine (Windows, 8 logical cores), measured on 30 Nov 2026.
 
-Stress test 1, Release x64, jedan računar sa 8 logičkih jezgara, 4 korisnika istovremeno, 10.000 upisa:
+| Test | How to run | What it checks | Result |
+| --- | --- | --- | --- |
+| Data structures | `DSTests.exe` | dynamic array, hash map, ring buffer (4 producers and 4 consumers), FIFO list | 83 / 83 checks pass |
+| NetLib | `NetTests.exe` | two processes exchange all 12 message types (15 cases, including a 1.2 MB reply) both ways; byte order; rejection of wrong lengths | pass |
+| Functional test 1 | `pokreni.bat` (or `User.exe test1`) | writes and queries for meters 3, 13 and 27 | pass |
+| Functional tests 2–4 | `funkcionalni.bat` | FT2: a query after Worker 3 leaves returns the same data; FT3: a write while Worker 3 is away, then it returns — old and new readings are both there; FT4: the last Worker is not allowed to leave | pass |
+| Functional test 5 | `ft5.bat` | the LB is told to shut down while 4 users are sending; all 15 processes must end on their own | pass, 333 ms |
+| Stress test 1 | `stress1.bat` (Release) | write throughput for N = 1, 2, 5, 10 with Performance Monitor counters | see below |
+| Stress test 2 | `stress2.bat` (Release) | time to move Worker 3's meters away and back, with and without load; the fingerprint must not change | see below |
+| Handles / UMDH | `umdh.bat` (Debug, admin) | handle counts and memory snapshots after start-up and after two identical rounds of writes | no leaks: handles stable, LB memory after round 2 is 436 bytes lower than after round 1 |
 
-| N | Upisa / s | Prosečno kašnjenje (ms) | Najgorih 1% (ms) | Niti u LB |
+### Stress test 1 — write throughput
+
+4 users at once, 10,000 writes (each to a different meter):
+
+| N | Writes / s | Average latency (ms) | Worst 1% (ms) | LB threads |
 | --- | --- | --- | --- | --- |
-| 1 | 26.596 | 31,4 | 74,2 | 10 |
-| 2 | 19.724 | 44,2 | 94,8 | 12 |
-| 5 | 21.692 | 39,8 | 83,4 | 18 |
-| 10 | 18.519 | 47,5 | 106,4 | 28 |
+| 1 | 21,552 | 43.7 | 70.4 | 11 |
+| 2 | 32,051 | 26.4 | 41.4 | 13 |
+| 5 | 25,253 | 35.9 | 54.0 | 19 |
+| 10 | 20,790 | 42.9 | 91.5 | 29 |
 
-Propusnost ne raste sa N, jer je usko grlo sam LB (oko 2,3 jezgra), dok svi Worker-i zajedno troše oko jednog jezgra. Objašnjenje i brojači su u dokumentaciji projekta.
+Throughput does not grow with N because the LB itself is the bottleneck (2.0–2.4 cores busy), while all Workers together use about one core, and the whole machine is 77–87% busy. The LB has 2N + 9 threads regardless of how many users connect.
 
-Stress test 2, Release x64, jedan računar sa 12 logičkih jezgara, N = 10, 10.000 brojila × 10 očitavanja. U fazi A nema drugog saobraćaja; u fazi B dva korisnika za vreme seobe šalju po 100.000 upisa za druga brojila (deo tih brojila je takođe kod WR 3, pa se i ona sele):
+### Stress test 2 — meter migration
 
-| Faza | Šta se meri | Seli se | Trajanje | Najduže držanje mape u TSEOBA (deo / završetak) | Otisak |
+N = 10, 10,000 meters × 10 readings. Phase A has no other traffic; in phase B two users send 100,000 writes each to other meters during the migration (some of those meters also live on Worker 3, so they move too):
+
+| Phase | What is measured | Moved | Time | Longest meter-map hold in TSEOBA (chunk / finish) | Fingerprint |
 | --- | --- | --- | --- | --- | --- |
-| A | odjava WR 3 (`LEAVE_BEGIN` → `LEAVE_OK`) | 1.000 brojila, 10.000 očitavanja | 2,7 ms | 0,042 / 0,033 ms | isti |
-| A | povratak WR 3 | 1.000 brojila, 10.000 očitavanja | 1,3 ms | 0,026 / 0,103 ms | isti |
-| B | odjava WR 3 | 5.000 brojila, 21.555 očitavanja | 8,0 ms | 0,078 / 0,441 ms | isti |
-| B | povratak WR 3 | 9.000 brojila, 42.614 očitavanja | 11,6 ms | 0,115 / 1,017 ms | isti |
+| A | Worker 3 leaves (`LEAVE_BEGIN` → `LEAVE_OK`) | 1,000 meters, 10,000 readings | 2.8 ms | 0.048 / 0.081 ms | same |
+| A | Worker 3 returns | 1,000 meters, 10,000 readings | 2.2 ms | 0.034 / 0.191 ms | same |
+| B | Worker 3 leaves | 3,459 meters, 12,459 readings | 6.5 ms | 0.073 / 0.377 ms | same |
+| B | Worker 3 returns | 8,868 meters, 33,868 readings | 18.4 ms | 0.128 / 1.673 ms | same |
 
-Seoba ne zaustavlja LB: TSEOBA drži mapu brojila najviše oko 0,1 ms po delu (256 kanti), a završetak (prelazak brojila kod novog vlasnika i pražnjenje parkinga) oko 1 ms. Korisnici koji za to vreme šalju upise nemaju nijednu grešku, imaju oko 35.000 upisa u sekundi po korisniku i prosečno kašnjenje oko 7 ms (najgorih 1% oko 10 ms). Otisak svih 10.000 brojila (broj očitavanja i zbir u Wh) je isti pre seobe, posle odjave i posle povratka, pa se nijedno očitavanje ne gubi.
+The fingerprint of all 10,000 meters (100,000 readings, 249,950,000 Wh) is identical before and after every migration, so no reading is ever lost. Migration does not stall the LB: TSEOBA holds the meter map for at most 0.13 ms per chunk of 256 buckets. Users writing during phase B see no errors, about 10,300 writes per second each and about 24 ms average latency.
+
+### Handles
+
+| Process | After start-up | After round 1 | After round 2 |
+| --- | --- | --- | --- |
+| LoadBalancer | 151 | 173 | 172 |
+| Worker 0 | 71 | 73 | 73 |
+| User | 69 | 69 | — |
+
+The second round (4 new connections, 50,000 writes) adds no handles, so nothing leaks; the growth in round 1 is one-time (Windows networking and thread-pool setup).
+
+UMDH agrees: between round 1 and round 2 the LB's heap shrinks by 436 bytes (20,808 → 20,805 allocations), Worker 0 grows only by the new readings (+85 KB, fewer allocations), and the User keeps 14 extra allocations no matter how many requests it sent. Snapshots and diffs are in `rezultati\umdh_*.txt`.
 
 ## Status
 
-- [x] Protokol, NetLib i test NetLib-a
-- [x] Dinamički niz, hash mapa, kružni bafer, sa testovima
-- [x] User: meni, prozor od 256 zahteva, test1, stress, otisak
-- [x] LB: prijem korisnika, raspodela, zahtevi na čekanju, slanje odgovora
-- [x] LB: tabela radnika, TSL/TPR, mapa brojila, pad Worker-a bez odjave
-- [x] Worker: upis, upit, predaja podataka, uredno gašenje
-- [x] Funkcionalni test 1, stress test 1
-- [x] FIFO lista, parking i seoba brojila (odjava i povratak Worker-a)
-- [x] Funkcionalni testovi 2–4, stress test 2
-- [ ] Funkcionalni test 5 (gašenje svih procesa usred rada)
-- [ ] UMDH izveštaj i provera handle-ova
-- [ ] Dokumentacija i predaja
+- [x] Protocol, NetLib and its test
+- [x] Dynamic array, hash map, ring buffer, with tests
+- [x] User: menu, 256-request window, test1, stress, fingerprint
+- [x] LB: user intake, routing, pending requests, reply sending
+- [x] LB: worker table, TSL/TPR, meter map, Worker crash without leaving
+- [x] Worker: write, query, data hand-over, clean shutdown
+- [x] Functional test 1, stress test 1
+- [x] FIFO list, parking and meter migration (Worker leaving and returning)
+- [x] Functional tests 2–5, stress test 2
+- [x] Handle check and UMDH report
+- [ ] Documentation and submission
 
-## Tim
+## Team
 
-| | Zaduženje |
+| | Responsible for |
 | --- | --- |
-| **Marija** (Osoba 1) | User, prednji deo LB-a, dinamički niz, hash mapa, stress test 1 |
-| **Gordana** (Osoba 2) | Worker, deo LB-a prema Worker-ima i seoba, kružni bafer, FIFO lista, stress test 2 |
-| Zajedno | protokol, NetLib, testovi gašenja i curenja memorije, dokumentacija |
+| **Marija** (Person 1) | User, user side of the LB, dynamic array, hash map, stress test 1 |
+| **Gordana** (Person 2) | Worker, Worker side of the LB and migration, ring buffer, FIFO list, stress test 2 |
+| Together | protocol, NetLib, shutdown and memory-leak tests, documentation |

@@ -1,6 +1,9 @@
 // Load Balancer (LB): prima zahteve korisnika i raspodeljuje ih Worker-ima.
 //
-//   LoadBalancer.exe <N>        N = broj Worker-a (1 .. MAX_WORKERS)
+//   LoadBalancer.exe <N> [-stop <fajl>]
+//       N = broj Worker-a (1 .. MAX_WORKERS)
+//       -stop <fajl>: kad se pojavi taj fajl, LB se uredno ugasi (isto kao q);
+//                     koriste ga skripte za automatske testove (ft5.bat, umdh.bat)
 //
 // Glavna nit: pokrece sve niti, konzola (s = stanje, q = gasenje), gasenje.
 // Deo Osobe 1 (korisnici) je u Users.cpp i Pending.cpp,
@@ -10,6 +13,7 @@
 #include "MeterMap.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <conio.h>
 
 // Zajednicke promenljive iz Dogovor.h.
@@ -34,10 +38,23 @@ static void printStats(void) {
     printf("[LB] Najduze drzanje sekcije mape brojila: %.3f ms\n", meterMapMaxHoldMs());
 }
 
-// Konzola dok ne stigne g_stopEvent: s = stanje, q = gasenje.
+static const char* g_stopFile = NULL;   // -stop: fajl koji pokrece gasenje
+
+// Da li je skripta zatrazila gasenje (napravila fajl iz -stop). Fajl se brise.
+static bool stopFileRequested(void) {
+    if (g_stopFile == NULL || GetFileAttributesA(g_stopFile) == INVALID_FILE_ATTRIBUTES) return false;
+    DeleteFileA(g_stopFile);
+    return true;
+}
+
+// Konzola dok ne stigne g_stopEvent: s = stanje, q = gasenje (ili fajl iz -stop).
 static void consoleLoop(void) {
     printf("Komande: s = stanje, q = gasenje. Ctrl+C = gasenje.\n");
     while (WaitForSingleObject(g_stopEvent, 100) == WAIT_TIMEOUT) {
+        if (stopFileRequested()) {
+            printf("[LB] Skripta je zatrazila gasenje.\n");
+            break;
+        }
         if (!_kbhit()) continue;
         int c = _getch();
         if (c == 's' || c == 'S') printStats();
@@ -47,7 +64,7 @@ static void consoleLoop(void) {
 
 int main(int argc, char* argv[]) {
     if (argc < 2) {
-        printf("Upotreba: LoadBalancer.exe <N>   (N = broj Worker-a, 1 .. %d)\n", MAX_WORKERS);
+        printf("Upotreba: LoadBalancer.exe <N> [-stop <fajl>]   (N = broj Worker-a, 1 .. %d)\n", MAX_WORKERS);
         return 1;
     }
     char* end;
@@ -57,6 +74,13 @@ int main(int argc, char* argv[]) {
         return 1;
     }
     g_workerCount = (uint32_t)n;
+    for (int i = 2; i < argc; i++) {
+        if (strcmp(argv[i], "-stop") == 0 && i + 1 < argc) g_stopFile = argv[++i];
+        else {
+            printf("Nepoznat argument \"%s\".\n", argv[i]);
+            return 1;
+        }
+    }
 
     g_stopEvent = CreateEvent(NULL, TRUE, FALSE, NULL);
     g_doneEvent = CreateEvent(NULL, TRUE, FALSE, NULL);

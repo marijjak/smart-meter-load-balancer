@@ -5,6 +5,10 @@
 //   User.exe stress <prvo> <broj> [poBrojilu]    stress: upisi za brojila prvo .. prvo+broj-1
 //   User.exe otisak <prvo> <broj> [fajl]         otisak: broj ocitavanja i zbir Wh po brojilu
 //
+//   Uz svaki rezim moze -pauza <ime>: posle povezivanja User ceka da se pojavi fajl <ime>1,
+//   a posle posla fajl <ime>2, pa se tek onda gasi. Koristi ga umdh.bat da napravi snimke
+//   memorije User-a pre i posle posla.
+//
 // Niti: glavna (meni i slanje) i TPO (prijem odgovora, u Client.cpp).
 
 #include "Client.h"
@@ -407,15 +411,36 @@ static BOOL WINAPI consoleHandler(DWORD type) {
     return TRUE;
 }
 
+// Ceka da se pojavi fajl (pa ga brise), ili dok veza ne pukne / ne stigne Ctrl+C.
+static void waitForFile(const char* prefix, char suffix) {
+    char name[MAX_PATH];
+    snprintf(name, sizeof(name), "%s%c", prefix, suffix);
+    printf("[UR] Pauza: cekam fajl %s\n", name);
+    fflush(stdout);   // ispis moze ici u fajl; skripta ceka bas ovaj red
+    while (clientAlive() && GetFileAttributesA(name) == INVALID_FILE_ATTRIBUTES)
+        WaitForSingleObject(clientStopEvent(), 100);
+    DeleteFileA(name);
+}
+
 static void usage(void) {
     printf("Upotreba:\n");
     printf("  User.exe                                   meni\n");
     printf("  User.exe test1                             funkcionalni test 1\n");
     printf("  User.exe stress <prvo> <broj> [poBrojilu]  stress test upisa\n");
     printf("  User.exe otisak <prvo> <broj> [fajl]       otisak brojila\n");
+    printf("  uz bilo koji rezim: -pauza <ime>            ceka fajl <ime>1 pre i <ime>2 posle posla\n");
 }
 
 int main(int argc, char* argv[]) {
+    // Izdvoji -pauza <ime>; ostali argumenti ostaju na svojim mestima.
+    const char* pauseName = NULL;
+    int n = 0;
+    for (int i = 0; i < argc; i++) {
+        if (strcmp(argv[i], "-pauza") == 0 && i + 1 < argc) pauseName = argv[++i];
+        else argv[n++] = argv[i];
+    }
+    argc = n;
+
     // Provera argumenata pre povezivanja.
     const char* mode = argc > 1 ? argv[1] : "meni";
     uint32_t a = 0, b = 0, c = 1;
@@ -439,6 +464,7 @@ int main(int argc, char* argv[]) {
     if (clientStart(LB_ADDRESS, LB_USER_PORT, printReply, NULL)) {
         SetConsoleCtrlHandler(consoleHandler, TRUE);
         printf("[UR] Povezan na LB (%s:%d).\n", LB_ADDRESS, LB_USER_PORT);
+        if (pauseName != NULL) waitForFile(pauseName, '1');
 
         if (strcmp(mode, "stress") == 0)      rc = runStress(a, b, c);
         else if (strcmp(mode, "otisak") == 0) rc = runPrint(a, b, argc > 4 ? argv[4] : NULL);
@@ -447,6 +473,7 @@ int main(int argc, char* argv[]) {
 
         // Uredno gasenje: sacekaj odgovore koji jos putuju, pa zatvori vezu.
         clientWaitAll(3000);
+        if (pauseName != NULL) waitForFile(pauseName, '2');
         clientStop();
         SetConsoleCtrlHandler(consoleHandler, FALSE);
     }

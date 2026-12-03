@@ -101,7 +101,7 @@ timeout /t 2 /nobreak >nul
 taskkill /F /IM Worker.exe >nul 2>&1
 echo.
 echo Proslo: %PROSLO%, palo: %PALO%. Detalji: %RES%, ispis LB-a: %LOG%
-echo Proslo: %PROSLO%, palo: %PALO%>> "%RES%"
+>> "%RES%" echo Proslo: %PROSLO%, palo: %PALO%
 pause
 exit /b %PALO%
 
