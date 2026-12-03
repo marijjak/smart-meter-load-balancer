@@ -42,6 +42,7 @@ typedef struct {
 // Vreme vece od 32 bita, da se proveri i gornja polovina int64.
 static const int64_t TS_BIG = 0x0000000123456789LL;
 
+// Popuni jedno ocitavanje.
 static void fillReading(Reading* r, uint32_t meterId, int64_t ts, float kwh) {
     r->meterId = meterId;
     r->timestamp = ts;
@@ -171,6 +172,7 @@ static bool makeCase(int i, TestCase* c) {
     return false;
 }
 
+// Oslobodi telo test slucaja.
 static void freeCase(TestCase* c) {
     free(c->body);
     c->body = NULL;
@@ -314,6 +316,8 @@ static bool startClientProcess(PROCESS_INFORMATION* pi) {
     return CreateProcessA(NULL, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, pi) != 0;
 }
 
+// Server strana testa: slusa na TEST_PORT, po potrebi pokrene klijenta kao drugi proces,
+// pa razmeni sve test slucajeve u oba smera. Vraca 0 ako je sve proslo.
 static int runServer(bool spawnClient) {
     SOCKET ls = netListen(TEST_PORT);
     if (ls == INVALID_SOCKET) {
@@ -344,6 +348,7 @@ static int runServer(bool spawnClient) {
     return g_failed == 0 ? 0 : 1;
 }
 
+// Bez argumenata: server koji sam pokrene klijenta. "client" / "server": samo jedna strana.
 int main(int argc, char* argv[]) {
     bool client = argc > 1 && strcmp(argv[1], "client") == 0;
     bool serverOnly = argc > 1 && strcmp(argv[1], "server") == 0;

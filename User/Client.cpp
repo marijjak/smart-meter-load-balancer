@@ -14,6 +14,7 @@ static ReplyFn          s_fn = NULL;
 static void*            s_ctx = NULL;
 static LARGE_INTEGER    s_freq;
 static bool             s_ready = false;
+static volatile LONG    s_inFlight = 0;       // poslati zahtevi ciji odgovor jos nije do kraja obradjen
 
 LONGLONG clientNow(void) {
     LARGE_INTEGER t;
@@ -44,6 +45,8 @@ static DWORD WINAPI receiveThread(LPVOID p) {
         else {
             if (s_fn != NULL) s_fn(req, &h, body, clientTicksToMs(now - req->sentTicks), s_ctx);
             free(req);
+            // Tek posle obrade odgovora zahtev prestaje da bude "u letu" (vidi clientWaitAll).
+            InterlockedDecrement(&s_inFlight);
             ReleaseSemaphore(s_window, 1, NULL);
         }
         freeBody(body);
@@ -106,6 +109,7 @@ uint32_t clientSend(uint16_t type, const void* body, uint32_t length, uint32_t m
     bool ok = hmPut(&s_requests, req->requestId, req);
     LeaveCriticalSection(&s_cs);
     if (!ok) { free(req); ReleaseSemaphore(s_window, 1, NULL); return 0; }
+    InterlockedIncrement(&s_inFlight);
 
     if (sendMsg(s_sock, type, 0, req->requestId, body, length) != NET_OK) {
         // Veza je pukla; zahtev ostaje u mapi i oslobadja se u clientStop.
@@ -116,10 +120,10 @@ uint32_t clientSend(uint16_t type, const void* body, uint32_t length, uint32_t m
 }
 
 size_t clientInFlight(void) {
-    EnterCriticalSection(&s_cs);
-    size_t n = hmCount(&s_requests);
-    LeaveCriticalSection(&s_cs);
-    return n;
+    // Ne broji se mapa: TPO izvadi zahtev iz mape pre nego sto obradi odgovor, pa bi
+    // glavna nit mogla da proveri rezultat dok TPO jos upisuje poslednji odgovor.
+    LONG n = InterlockedCompareExchange(&s_inFlight, 0, 0);
+    return n > 0 ? (size_t)n : 0;
 }
 
 bool clientWaitAll(DWORD timeoutMs) {
@@ -162,6 +166,7 @@ void clientStop(void) {
     if (lost > 0) printf("[UR] %zu zahteva je ostalo bez odgovora.\n", lost);
     hmForEachRange(&s_requests, 0, hmBucketCount(&s_requests), freeRequest, NULL);
     hmFree(&s_requests);
+    s_inFlight = 0;
     DeleteCriticalSection(&s_cs);
     if (s_window != NULL) { CloseHandle(s_window); s_window = NULL; }
     if (s_stopEvent != NULL) { CloseHandle(s_stopEvent); s_stopEvent = NULL; }

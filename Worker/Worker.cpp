@@ -72,6 +72,7 @@ static void updateStats(void) {
     InterlockedExchange(&g_readingCount, (LONG)stReadingCount(&g_store));
 }
 
+// Oslobadja poruku iz ulaznog reda (telo i samu poruku).
 static void freeWrMsg(WrMsg* m) {
     if (m == NULL) return;
     freeBody(m->body);
@@ -368,6 +369,7 @@ static void consoleLoop(void) {
     }
 }
 
+// Glavna nit WR-a: id, povezivanje i REGISTER, niti TPRIJ i TOBR, konzola (q, s, -odjava).
 int main(int argc, char* argv[]) {
     if (argc < 2) {
         printf("Upotreba: Worker.exe <id> [-v] [-odjava <fajl>]\n");

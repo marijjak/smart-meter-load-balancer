@@ -8,6 +8,7 @@
 int g_checks = 0;
 int g_failed = 0;
 
+// Pokrece testove sve cetiri strukture i ispisuje koliko provera je palo.
 int main() {
     printf("Testovi struktura podataka (DSLib)\n");
 

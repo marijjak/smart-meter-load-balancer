@@ -175,6 +175,8 @@ static void acceptWorker(void) {
     }
 }
 
+// Nit TPRIH: select nad portovima 5059 i 5060. Korisnik postaje nova sesija za TCIT,
+// a WR posle REGISTER ide u workerAttach.
 static DWORD WINAPI acceptThread(LPVOID p) {
     (void)p;
     while (WaitForSingleObject(g_stopEvent, 0) != WAIT_OBJECT_0) {
@@ -246,6 +248,8 @@ static bool readRequest(Session* ses) {
     return true;
 }
 
+// Nit TCIT: select nad svim korisnicima; svaki zahtev dobija lbId, upisuje se u mapu
+// zahteva na cekanju i ide u red Q. Zatvorene veze se odjavljuju.
 static DWORD WINAPI readThread(LPVOID p) {
     (void)p;
     DynArray sessions;   // Session* koje TCIT trenutno prati

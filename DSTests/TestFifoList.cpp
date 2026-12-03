@@ -6,6 +6,7 @@
 static void* itemFor(size_t v) {
     return (void*)(uintptr_t)(v + 1);
 }
+// Vraca broj od koga je napravljen pokazivac (obrnuto od itemFor).
 static size_t valueOf(void* item) {
     return (size_t)(uintptr_t)item - 1;
 }

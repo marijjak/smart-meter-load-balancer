@@ -49,6 +49,7 @@ static double mapUnlock(void) {
     return (double)held * 1000.0 / (double)s_freq.QuadPart;
 }
 
+// Da li se brojilo upravo seli ili vraca (tada zahtevi za njega idu u parking).
 static bool inMigration(const MeterEntry* e) {
     return e->state == METER_MOVING || e->state == METER_RETURNING;
 }

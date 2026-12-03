@@ -99,6 +99,7 @@ typedef struct {
     HashMap* map;
 } VisitCtx;
 
+// Posetilac za hmForEachRange: broji kljuceve, sabira ih i po potrebi brise neparne.
 static bool visit(uint32_t key, void* value, void* p) {
     VisitCtx* c = (VisitCtx*)p;
     c->visited++;

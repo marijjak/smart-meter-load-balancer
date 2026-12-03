@@ -62,6 +62,7 @@ static void consoleLoop(void) {
     }
 }
 
+// Glavna nit LB-a: cita N, pokrece sve niti, vrti konzolu (s, q, -stop) i uredno gasi sistem.
 int main(int argc, char* argv[]) {
     if (argc < 2) {
         printf("Upotreba: LoadBalancer.exe <N> [-stop <fajl>]   (N = broj Worker-a, 1 .. %d)\n", MAX_WORKERS);

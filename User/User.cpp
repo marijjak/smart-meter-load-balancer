@@ -125,6 +125,7 @@ static bool readLine(const char* prompt, char* buf, int size) {
     return true;
 }
 
+// Meni 1: ucita broj brojila i potrosnju, posalje WRITE i saceka potvrdu.
 static void menuWrite(void) {
     char line[64];
     uint32_t meterId;
@@ -139,6 +140,7 @@ static void menuWrite(void) {
     clientWaitAll(3000);   // sacekaj odgovor, da ispis ne upadne u meni
 }
 
+// Meni 2: ucita broj brojila, posalje QUERY i saceka odgovor (TPO ga ispise).
 static void menuQuery(void) {
     char line[64];
     uint32_t meterId;
@@ -148,6 +150,7 @@ static void menuQuery(void) {
     clientWaitAll(3000);
 }
 
+// Rezim menija: upis, upit, izlaz, dok je veza sa LB-om ziva.
 static int runMenu(void) {
     char line[16];
     while (clientAlive()) {
@@ -211,6 +214,8 @@ static void test1Reply(const RequestInfo* req, const MsgHeader* h,
     }
 }
 
+// Funkcionalni test 1: upisi za brojila 3, 13 i 27, pa upit za svako i provera
+// da su stigla sva ocitavanja sa tacnim vrednostima. Vraca 0 ako je test prosao.
 static int runTest1(void) {
     static Test1 t;
     memset(&t, 0, sizeof(t));
@@ -263,11 +268,14 @@ static void stressReply(const RequestInfo* req, const MsgHeader* h,
     daPush(&s->latencies, &latencyMs);
 }
 
+// Poredjenje za qsort (kasnjenja, rastuce).
 static int compareDouble(const void* a, const void* b) {
     double x = *(const double*)a, y = *(const double*)b;
     return x < y ? -1 : (x > y ? 1 : 0);
 }
 
+// Stress rezim: count brojila od first, perMeter upisa po brojilu, kroz prozor od 256.
+// Ispisuje upise u sekundi i kasnjenje (prosecno, najgorih 1%, najvece).
 static int runStress(uint32_t first, uint32_t count, uint32_t perMeter) {
     Stress s;
     memset(&s, 0, sizeof(s));
@@ -350,6 +358,8 @@ static void printReplyFn(const RequestInfo* req, const MsgHeader* h,
     for (uint32_t i = 0; i < q->count; i++) mp->wh += toWh(it[i].kwh);
 }
 
+// Rezim otisak: upit za svako brojilo, pa broj ocitavanja i zbir u Wh po brojilu
+// i kontrolni zbir svega (u fajl ili na ekran).
 static int runPrint(uint32_t first, uint32_t count, const char* fileName) {
     Print p;
     p.first = first;
@@ -422,6 +432,7 @@ static void waitForFile(const char* prefix, char suffix) {
     DeleteFileA(name);
 }
 
+// Ispis nacina pokretanja.
 static void usage(void) {
     printf("Upotreba:\n");
     printf("  User.exe                                   meni\n");
@@ -431,6 +442,7 @@ static void usage(void) {
     printf("  uz bilo koji rezim: -pauza <ime>            ceka fajl <ime>1 pre i <ime>2 posle posla\n");
 }
 
+// Glavna nit User-a: izdvoji -pauza, poveze se na LB, pokrene TPO i izabrani rezim.
 int main(int argc, char* argv[]) {
     // Izdvoji -pauza <ime>; ostali argumenti ostaju na svojim mestima.
     const char* pauseName = NULL;

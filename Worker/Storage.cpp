@@ -66,6 +66,7 @@ typedef struct {
     void*     ctx;
 } ForEachCtx;
 
+// Prevodi posetu hash mape u poziv StVisitFn (vrednost je DynArray ocitavanja).
 static bool forEachVisit(uint32_t key, void* value, void* ctx) {
     ForEachCtx* c = (ForEachCtx*)ctx;
     return c->fn(key, (const DynArray*)value, c->ctx);

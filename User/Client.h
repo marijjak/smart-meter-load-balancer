@@ -32,11 +32,11 @@ void clientSetHandler(ReplyFn fn, void* ctx);
 // Vraca requestId (> 0), ili 0 ako je veza prekinuta.
 uint32_t clientSend(uint16_t type, const void* body, uint32_t length, uint32_t meterId);
 
-// Ceka dok svi poslati zahtevi ne dobiju odgovor, najvise timeoutMs.
-// Vraca true ako je sve stiglo.
+// Ceka dok svi poslati zahtevi ne dobiju odgovor i dok TPO ne zavrsi njihovu obradu
+// (handler), najvise timeoutMs. Vraca true ako je sve stiglo.
 bool clientWaitAll(DWORD timeoutMs);
 
-// Broj zahteva koji cekaju odgovor.
+// Broj zahteva ciji odgovor jos nije stigao ili jos nije obradjen.
 size_t clientInFlight(void);
 
 // Da li je veza sa LB-om jos ziva.

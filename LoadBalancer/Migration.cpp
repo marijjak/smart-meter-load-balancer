@@ -74,6 +74,7 @@ static MigItem* waitItem(void) {
     }
 }
 
+// Koliko je milisekundi proslo od trenutka from (QueryPerformanceCounter).
 static double msSince(const LARGE_INTEGER* from) {
     LARGE_INTEGER now;
     QueryPerformanceCounter(&now);
@@ -144,6 +145,8 @@ static void rejectLeave(uint32_t k, const char* why) {
     workerSendCopy(k, MSG_ERROR, 0, 0, &e, sizeof(e));
 }
 
+// Odjava WR-a k: obelezi njegova brojila, trazi RECLAIM, razvrstaj TRANSFER pakete
+// novim vlasnicima, prebaci brojila i parking, pa mu posalji LEAVE_OK.
 static void doLeave(const MigItem* job) {
     uint32_t k = job->worker;
     if (workerState(k) != SLOT_ACTIVE) return;   // vec odlazi ili je pao
